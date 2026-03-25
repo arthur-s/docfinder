@@ -201,12 +201,13 @@ func TestValidateInputFile(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := validateInputFile(tt.filePath)
-			if tt.name == "Valid YAML file" {
+			switch tt.name {
+			case "Valid YAML file":
 				// Only check existence for the real file
 				if err != nil {
 					t.Skipf("Skipping: file not found: %v", err)
 				}
-			} else if tt.name == "Invalid extension" || tt.name == "Directory" {
+			case "Invalid extension", "Directory":
 				if err == nil {
 					t.Error("Expected error, got nil")
 				}
@@ -227,13 +228,13 @@ func TestIsHTTPMethod(t *testing.T) {
 		{"PATCH", true},
 		{"HEAD", true},
 		{"OPTIONS", true},
-		{"get", true},       // lowercase
-		{"Post", true},      // mixed case
-		{"delete", true},    // lowercase
-		{"/events", false},  // path, not method
-		{"users", false},    // not a method
-		{"INVALID", false},  // not a valid HTTP method
-		{"", false},         // empty
+		{"get", true},      // lowercase
+		{"Post", true},     // mixed case
+		{"delete", true},   // lowercase
+		{"/events", false}, // path, not method
+		{"users", false},   // not a method
+		{"INVALID", false}, // not a valid HTTP method
+		{"", false},        // empty
 	}
 
 	for _, tt := range tests {

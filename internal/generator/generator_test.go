@@ -242,6 +242,123 @@ func TestGenerateMarkdown_NilPathItem(t *testing.T) {
 	}
 }
 
+func TestListEndpoints_Basic(t *testing.T) {
+	doc := &openapi3.T{
+		Info: &openapi3.Info{Title: "Test API", Version: "1.0.0"},
+	}
+	doc.Paths = openapi3.NewPaths(
+		openapi3.WithPath("/users", &openapi3.PathItem{
+			Get:  &openapi3.Operation{Summary: "List users"},
+			Post: &openapi3.Operation{Summary: "Create user"},
+		}),
+		openapi3.WithPath("/users/{id}", &openapi3.PathItem{
+			Get:    &openapi3.Operation{Summary: "Get user"},
+			Delete: &openapi3.Operation{Summary: "Delete user"},
+		}),
+	)
+
+	gen := New(doc)
+	endpoints := gen.ListEndpoints()
+
+	if len(endpoints) != 4 {
+		t.Fatalf("Expected 4 endpoints, got %d", len(endpoints))
+	}
+
+	// Paths should be sorted alphabetically, methods in canonical order
+	expected := []Endpoint{
+		{Method: "GET", Path: "/users"},
+		{Method: "POST", Path: "/users"},
+		{Method: "GET", Path: "/users/{id}"},
+		{Method: "DELETE", Path: "/users/{id}"},
+	}
+
+	for i, ep := range endpoints {
+		if ep.Method != expected[i].Method || ep.Path != expected[i].Path {
+			t.Errorf("Endpoint[%d] = %s %s, want %s %s", i, ep.Method, ep.Path, expected[i].Method, expected[i].Path)
+		}
+	}
+}
+
+func TestListEndpoints_NilPaths(t *testing.T) {
+	doc := &openapi3.T{
+		Info: &openapi3.Info{Title: "Test API", Version: "1.0.0"},
+	}
+
+	gen := New(doc)
+	endpoints := gen.ListEndpoints()
+
+	if endpoints != nil {
+		t.Errorf("Expected nil for doc with no paths, got %v", endpoints)
+	}
+}
+
+func TestListEndpoints_MethodOrder(t *testing.T) {
+	doc := &openapi3.T{
+		Info: &openapi3.Info{Title: "Test API", Version: "1.0.0"},
+	}
+	doc.Paths = openapi3.NewPaths(
+		openapi3.WithPath("/resource", &openapi3.PathItem{
+			Delete: &openapi3.Operation{Summary: "Delete"},
+			Get:    &openapi3.Operation{Summary: "Get"},
+			Patch:  &openapi3.Operation{Summary: "Patch"},
+			Post:   &openapi3.Operation{Summary: "Post"},
+			Put:    &openapi3.Operation{Summary: "Put"},
+		}),
+	)
+
+	gen := New(doc)
+	endpoints := gen.ListEndpoints()
+
+	expectedOrder := []string{"GET", "POST", "PUT", "PATCH", "DELETE"}
+	if len(endpoints) != len(expectedOrder) {
+		t.Fatalf("Expected %d endpoints, got %d", len(expectedOrder), len(endpoints))
+	}
+	for i, ep := range endpoints {
+		if ep.Method != expectedOrder[i] {
+			t.Errorf("Endpoint[%d].Method = %s, want %s", i, ep.Method, expectedOrder[i])
+		}
+	}
+}
+
+func TestFormatEndpointList(t *testing.T) {
+	endpoints := []Endpoint{
+		{Method: "GET", Path: "/users"},
+		{Method: "POST", Path: "/users"},
+		{Method: "GET", Path: "/users/{id}"},
+		{Method: "GET", Path: "/companies"},
+		{Method: "POST", Path: "/companies"},
+	}
+
+	result := FormatEndpointList(endpoints)
+	expected := "- GET /users\n- POST /users\n- GET /users/{id}\n\n- GET /companies\n- POST /companies\n"
+
+	if result != expected {
+		t.Errorf("FormatEndpointList() =\n%s\nwant:\n%s", result, expected)
+	}
+}
+
+func TestFormatEndpointList_SingleSection(t *testing.T) {
+	endpoints := []Endpoint{
+		{Method: "GET", Path: "/users"},
+		{Method: "POST", Path: "/users"},
+		{Method: "GET", Path: "/users/{id}"},
+	}
+
+	result := FormatEndpointList(endpoints)
+	expected := "- GET /users\n- POST /users\n- GET /users/{id}\n"
+
+	if result != expected {
+		t.Errorf("FormatEndpointList() =\n%s\nwant:\n%s", result, expected)
+	}
+}
+
+func TestFormatEndpointList_Empty(t *testing.T) {
+	result := FormatEndpointList(nil)
+	if result != "" {
+		t.Errorf("Expected empty string, got %q", result)
+	}
+}
+
 func TestGenerateMarkdown_EmptyPathItem(t *testing.T) {
 	doc := &openapi3.T{
 		Info: &openapi3.Info{

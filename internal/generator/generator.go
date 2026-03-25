@@ -2,6 +2,7 @@ package generator
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -12,10 +13,76 @@ type Generator struct {
 	doc *openapi3.T
 }
 
+// Endpoint represents an API endpoint with its HTTP method and path.
+type Endpoint struct {
+	Method string
+	Path   string
+}
+
 // New creates a new Generator with the given OpenAPI document.
 func New(doc *openapi3.T) *Generator {
 	return &Generator{doc: doc}
 }
+
+// ListEndpoints returns all endpoints from the OpenAPI document, sorted by path then method.
+func (g *Generator) ListEndpoints() []Endpoint {
+	if g.doc.Paths == nil {
+		return nil
+	}
+
+	var endpoints []Endpoint
+
+	// Collect paths sorted alphabetically
+	paths := make([]string, 0, g.doc.Paths.Len())
+	for path := range g.doc.Paths.Map() {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+
+	for _, path := range paths {
+		pathItem := g.doc.Paths.Find(path)
+		if pathItem == nil {
+			continue
+		}
+
+		// Collect methods in a consistent order
+		for _, method := range methodOrder {
+			if pathItem.GetOperation(method) != nil {
+				endpoints = append(endpoints, Endpoint{Method: method, Path: path})
+			}
+		}
+	}
+
+	return endpoints
+}
+
+// FormatEndpointList formats a list of endpoints as a simple text list,
+// grouped by the first path segment with blank lines between groups.
+func FormatEndpointList(endpoints []Endpoint) string {
+	var sb strings.Builder
+	prevSection := ""
+	for _, ep := range endpoints {
+		section := firstPathSegment(ep.Path)
+		if prevSection != "" && section != prevSection {
+			sb.WriteString("\n")
+		}
+		prevSection = section
+		fmt.Fprintf(&sb, "- %s %s\n", ep.Method, ep.Path)
+	}
+	return sb.String()
+}
+
+// firstPathSegment returns the first segment of a path (e.g., "/users/123" -> "users").
+func firstPathSegment(path string) string {
+	path = strings.TrimPrefix(path, "/")
+	if idx := strings.IndexByte(path, '/'); idx != -1 {
+		return path[:idx]
+	}
+	return path
+}
+
+// methodOrder defines the canonical order for HTTP methods in listings.
+var methodOrder = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"}
 
 // GenerateMarkdown generates markdown documentation for a specific endpoint.
 // path is the endpoint path (e.g., "/users/{id}").

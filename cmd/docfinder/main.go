@@ -35,11 +35,13 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Usage:\n")
 		fmt.Fprintf(os.Stderr, "  %s [METHOD] <endpoint-path> <openapi-file>\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "  %s -method METHOD <endpoint-path> <openapi-file>\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "  %s list <openapi-file>\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "\nExamples:\n")
 		fmt.Fprintf(os.Stderr, "  %s /events/{event_id} openapi.yaml                    # All methods\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "  %s GET /events/{event_id} openapi.yaml                # GET only\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "  %s PUT /events/{event_id} openapi.yaml                # PUT only\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "  %s -method DELETE /events/{event_id} openapi.yaml     # DELETE only\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "  %s list openapi.yaml                                  # List all endpoints\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "\nFlags:\n")
 		flag.PrintDefaults()
 		fmt.Fprintf(os.Stderr, "\nArguments:\n")
@@ -55,6 +57,19 @@ func main() {
 
 	args := flag.Args()
 	nArgs := len(args)
+
+	// Check for "list" subcommand
+	if nArgs >= 1 && args[0] == "list" {
+		if nArgs != 2 {
+			fmt.Fprintf(os.Stderr, "Usage: %s list <openapi-file>\n", os.Args[0])
+			os.Exit(1)
+		}
+		if err := runList(args[1]); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	// Case 1: 3 args - check if first arg is HTTP method (positional syntax)
 	// Example: docfinder GET /events/{id} openapi.yaml
@@ -88,6 +103,27 @@ func main() {
 // isHTTPMethod checks if a string is a valid HTTP method
 func isHTTPMethod(s string) bool {
 	return httpMethods[strings.ToUpper(s)]
+}
+
+func runList(openapiFile string) error {
+	if err := validateInputFile(openapiFile); err != nil {
+		return err
+	}
+
+	doc, err := loadOpenAPISpec(openapiFile)
+	if err != nil {
+		return err
+	}
+
+	gen := generator.New(doc)
+	endpoints := gen.ListEndpoints()
+
+	if len(endpoints) == 0 {
+		return fmt.Errorf("no endpoints found in %s", openapiFile)
+	}
+
+	fmt.Print(generator.FormatEndpointList(endpoints))
+	return nil
 }
 
 func run(endpointPath, openapiFile, method string) error {

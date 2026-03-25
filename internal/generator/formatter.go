@@ -121,16 +121,6 @@ func buildRequiredMap(required []string) map[string]bool {
 	return requiredMap
 }
 
-// getSortedKeys returns sorted keys from a map for deterministic iteration.
-func getSortedKeys(m map[string]interface{}) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
 // getSortedPropertyNames returns sorted property names from an OpenAPI schema.
 func getSortedPropertyNames(properties openapi3.Schemas) []string {
 	names := make([]string, 0, len(properties))
