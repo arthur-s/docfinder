@@ -2,15 +2,24 @@ package generator
 
 import (
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
+
+	"github.com/arthur-s/docfinder/internal/sourcemap"
 )
 
 // Generator generates markdown documentation from OpenAPI specifications.
+// When sourceMap is non-nil, operation output includes a Source line pointing
+// to the file that defines the path in the modular src/ layout.
 type Generator struct {
-	doc *openapi3.T
+	doc       *openapi3.T
+	sourceMap *sourcemap.SourceMap
+	// displayBase is the directory used to render absolute paths from sourceMap
+	// as concise relative paths. Defaults to the process cwd.
+	displayBase string
 }
 
 // Endpoint represents an API endpoint with its HTTP method and path.
@@ -21,7 +30,20 @@ type Endpoint struct {
 
 // New creates a new Generator with the given OpenAPI document.
 func New(doc *openapi3.T) *Generator {
-	return &Generator{doc: doc}
+	return &Generator{doc: doc, displayBase: cwdOrEmpty()}
+}
+
+// NewWithSourceMap creates a Generator that augments output with source-file
+// annotations using the given source map. Pass a nil source map to opt out.
+func NewWithSourceMap(doc *openapi3.T, sm *sourcemap.SourceMap) *Generator {
+	return &Generator{doc: doc, sourceMap: sm, displayBase: cwdOrEmpty()}
+}
+
+func cwdOrEmpty() string {
+	if cwd, err := os.Getwd(); err == nil {
+		return cwd
+	}
+	return ""
 }
 
 // ListEndpoints returns all endpoints from the OpenAPI document, sorted by path then method.
@@ -70,6 +92,107 @@ func FormatEndpointList(endpoints []Endpoint) string {
 		fmt.Fprintf(&sb, "- %s %s\n", ep.Method, ep.Path)
 	}
 	return sb.String()
+}
+
+// SchemaInfo describes a top-level component schema.
+type SchemaInfo struct {
+	Name       string
+	SourceFile string // empty for bundled specs
+}
+
+// ListSchemas returns all top-level component schemas, sorted by name. When
+// the generator has a source map, each entry carries the source file
+// (relative to displayBase).
+func (g *Generator) ListSchemas() []SchemaInfo {
+	if g.doc.Components == nil {
+		return nil
+	}
+	names := make([]string, 0, len(g.doc.Components.Schemas))
+	for name := range g.doc.Components.Schemas {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	out := make([]SchemaInfo, 0, len(names))
+	for _, name := range names {
+		info := SchemaInfo{Name: name}
+		if g.sourceMap != nil {
+			if abs, ok := g.sourceMap.SchemaFiles[name]; ok && abs != "" {
+				info.SourceFile = abs
+				if g.displayBase != "" {
+					info.SourceFile = g.sourceMap.RelTo(abs, g.displayBase)
+				}
+			}
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+// FormatSchemaList formats a list of schemas. When source files are
+// available, schemas are grouped by file (= bucket) with a header for each
+// group. Otherwise, output is a flat list.
+func FormatSchemaList(items []SchemaInfo) string {
+	var sb strings.Builder
+	hasSources := false
+	for _, item := range items {
+		if item.SourceFile != "" {
+			hasSources = true
+			break
+		}
+	}
+	if !hasSources {
+		for _, item := range items {
+			fmt.Fprintf(&sb, "- %s\n", item.Name)
+		}
+		return sb.String()
+	}
+	groups := map[string][]string{}
+	var order []string
+	for _, item := range items {
+		if _, seen := groups[item.SourceFile]; !seen {
+			order = append(order, item.SourceFile)
+		}
+		groups[item.SourceFile] = append(groups[item.SourceFile], item.Name)
+	}
+	sort.Strings(order)
+	for i, file := range order {
+		if i > 0 {
+			sb.WriteString("\n")
+		}
+		fmt.Fprintf(&sb, "## %s\n", file)
+		for _, name := range groups[file] {
+			fmt.Fprintf(&sb, "- %s\n", name)
+		}
+	}
+	return sb.String()
+}
+
+// FormatSchemaByName renders a single schema by name as markdown. Returns an
+// error when the schema is missing.
+func (g *Generator) FormatSchemaByName(name string) (string, error) {
+	if g.doc.Components == nil {
+		return "", fmt.Errorf("document has no components")
+	}
+	ref, ok := g.doc.Components.Schemas[name]
+	if !ok || ref == nil || ref.Value == nil {
+		return "", fmt.Errorf("schema %q not found", name)
+	}
+
+	var md strings.Builder
+	fmt.Fprintf(&md, "# Schema: %s\n\n", name)
+	if g.sourceMap != nil {
+		if abs, ok := g.sourceMap.SchemaFiles[name]; ok && abs != "" {
+			display := abs
+			if g.displayBase != "" {
+				display = g.sourceMap.RelTo(abs, g.displayBase)
+			}
+			fmt.Fprintf(&md, "**Source:** `%s`\n\n", display)
+		}
+	}
+	md.WriteString(HeaderSchema)
+	md.WriteString(FormatSchema(ref.Value, 0, MaxRecursionDepth))
+	return md.String(), nil
 }
 
 // firstPathSegment returns the first segment of a path (e.g., "/users/123" -> "users").
@@ -145,6 +268,7 @@ func (g *Generator) writeOperations(md *strings.Builder, path string, pathItem *
 func (g *Generator) writeOperation(md *strings.Builder, method, path string, operation *openapi3.Operation) {
 	fmt.Fprintf(md, "## %s %s\n\n", strings.ToUpper(method), path)
 
+	g.writeSource(md, path)
 	g.writeOperationMetadata(md, operation)
 	g.writeParameters(md, operation.Parameters)
 	g.writeRequestBody(md, operation.RequestBody)
@@ -152,6 +276,23 @@ func (g *Generator) writeOperation(md *strings.Builder, method, path string, ope
 	g.writeSecurity(md, operation.Security)
 
 	md.WriteString(SeparatorOperation)
+}
+
+// writeSource emits a Source: line when a source map is available and the
+// path is defined in a separate file under src/.
+func (g *Generator) writeSource(md *strings.Builder, path string) {
+	if g.sourceMap == nil {
+		return
+	}
+	abs, ok := g.sourceMap.PathFiles[path]
+	if !ok || abs == "" {
+		return
+	}
+	display := abs
+	if g.displayBase != "" {
+		display = g.sourceMap.RelTo(abs, g.displayBase)
+	}
+	fmt.Fprintf(md, "**Source:** `%s`\n\n", display)
 }
 
 // writeOperationMetadata writes operation summary, description, and tags.

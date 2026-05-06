@@ -216,6 +216,107 @@ func TestValidateInputFile(t *testing.T) {
 	}
 }
 
+func TestParseArgs(t *testing.T) {
+	tests := []struct {
+		name           string
+		args           []string
+		apiFlag        string
+		methodFlag     string
+		wantSubcommand string
+		wantMethod     string
+		wantPath       string
+		wantFile       string
+		wantSchemaName string
+		wantErr        bool
+	}{
+		{
+			name:       "positional method",
+			args:       []string{"GET", "/events/{id}", "spec.yaml"},
+			wantMethod: "GET",
+			wantPath:   "/events/{id}",
+			wantFile:   "spec.yaml",
+		},
+		{
+			name:     "no method",
+			args:     []string{"/events/{id}", "spec.yaml"},
+			wantPath: "/events/{id}",
+			wantFile: "spec.yaml",
+		},
+		{
+			name:       "method flag overrides",
+			args:       []string{"/events/{id}", "spec.yaml"},
+			methodFlag: "POST",
+			wantMethod: "POST",
+			wantPath:   "/events/{id}",
+			wantFile:   "spec.yaml",
+		},
+		{
+			name:           "list subcommand",
+			args:           []string{"list", "spec.yaml"},
+			wantSubcommand: "list",
+			wantFile:       "spec.yaml",
+		},
+		{
+			name:           "schemas list with file",
+			args:           []string{"schemas", "spec.yaml"},
+			wantSubcommand: "schemas",
+			wantFile:       "spec.yaml",
+		},
+		{
+			name:           "schemas one with file",
+			args:           []string{"schemas", "Foo", "spec.yaml"},
+			wantSubcommand: "schemas",
+			wantSchemaName: "Foo",
+			wantFile:       "spec.yaml",
+		},
+		{
+			name:    "no args",
+			args:    []string{},
+			wantErr: true,
+		},
+		{
+			name:    "list without file or api",
+			args:    []string{"list"},
+			wantErr: true,
+		},
+		{
+			name:    "schemas without file or api",
+			args:    []string{"schemas"},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := parseArgs(tt.args, tt.apiFlag, tt.methodFlag)
+			if tt.wantErr {
+				if err == nil {
+					t.Errorf("expected error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if out.subcommand != tt.wantSubcommand {
+				t.Errorf("subcommand = %q, want %q", out.subcommand, tt.wantSubcommand)
+			}
+			if out.method != tt.wantMethod {
+				t.Errorf("method = %q, want %q", out.method, tt.wantMethod)
+			}
+			if out.endpointPath != tt.wantPath {
+				t.Errorf("path = %q, want %q", out.endpointPath, tt.wantPath)
+			}
+			if out.openapiFile != tt.wantFile {
+				t.Errorf("file = %q, want %q", out.openapiFile, tt.wantFile)
+			}
+			if out.schemaName != tt.wantSchemaName {
+				t.Errorf("schemaName = %q, want %q", out.schemaName, tt.wantSchemaName)
+			}
+		})
+	}
+}
+
 func TestIsHTTPMethod(t *testing.T) {
 	tests := []struct {
 		input    string

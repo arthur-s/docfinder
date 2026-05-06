@@ -7,14 +7,22 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/arthur-s/docfinder/internal/generator"
 	"github.com/getkin/kin-openapi/openapi3"
+
+	"github.com/arthur-s/docfinder/internal/discover"
+	"github.com/arthur-s/docfinder/internal/generator"
+	"github.com/arthur-s/docfinder/internal/sourcemap"
 )
 
-const maxFileSize = 100 * 1024 * 1024 // 100MB limit
+const (
+	maxFileSize       = 100 * 1024 * 1024 // 100MB limit
+	subcommandList    = "list"
+	subcommandSchemas = "schemas"
+)
 
 var (
 	methodFlag = flag.String("method", "", "HTTP method to filter (GET, POST, PUT, DELETE, PATCH, etc.). If not specified, shows all methods.")
+	apiFlag    = flag.String("api", "", "Resolve the spec by API name (app|notify|management). The file argument becomes optional.")
 )
 
 // Common HTTP methods for validation
@@ -35,13 +43,20 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Usage:\n")
 		fmt.Fprintf(os.Stderr, "  %s [METHOD] <endpoint-path> <openapi-file>\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "  %s -method METHOD <endpoint-path> <openapi-file>\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "  %s -api <name> [METHOD] <endpoint-path>\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "  %s list <openapi-file>\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "  %s -api <name> list\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "\nExamples:\n")
 		fmt.Fprintf(os.Stderr, "  %s /events/{event_id} openapi.yaml                    # All methods\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "  %s GET /events/{event_id} openapi.yaml                # GET only\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "  %s PUT /events/{event_id} openapi.yaml                # PUT only\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "  %s -method DELETE /events/{event_id} openapi.yaml     # DELETE only\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "  %s list openapi.yaml                                  # List all endpoints\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "  %s -api app GET /events/{event_id}                    # Auto-discover restgate spec\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "  %s -api notify list                                   # Auto-discover and list\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "  %s schemas openapi.yaml                              # List all schemas\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "  %s schemas RegisterUserRequest openapi.yaml          # Show one schema\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "  %s -api app schemas RegisterUserRequest              # Auto-discover and show schema\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "\nFlags:\n")
 		flag.PrintDefaults()
 		fmt.Fprintf(os.Stderr, "\nArguments:\n")
@@ -52,52 +67,168 @@ func main() {
 
 	flag.Parse()
 
-	// Parse arguments - support both positional method and flag-based method
-	var method, endpointPath, openapiFile string
-
 	args := flag.Args()
-	nArgs := len(args)
-
-	// Check for "list" subcommand
-	if nArgs >= 1 && args[0] == "list" {
-		if nArgs != 2 {
-			fmt.Fprintf(os.Stderr, "Usage: %s list <openapi-file>\n", os.Args[0])
-			os.Exit(1)
-		}
-		if err := runList(args[1]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
-		return
-	}
-
-	// Case 1: 3 args - check if first arg is HTTP method (positional syntax)
-	// Example: docfinder GET /events/{id} openapi.yaml
-	if nArgs == 3 && isHTTPMethod(args[0]) {
-		method = args[0]
-		endpointPath = args[1]
-		openapiFile = args[2]
-	} else if nArgs == 2 {
-		// Case 2: 2 args - standard format
-		// Example: docfinder /events/{id} openapi.yaml
-		// Or: docfinder -method GET /events/{id} openapi.yaml
-		endpointPath = args[0]
-		openapiFile = args[1]
-		method = *methodFlag
-	} else {
+	parsed, err := parseArgs(args, *apiFlag, *methodFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n\n", err)
 		flag.Usage()
 		os.Exit(1)
 	}
 
-	// Flag takes precedence over positional method
-	if *methodFlag != "" {
-		method = *methodFlag
+	switch parsed.subcommand {
+	case subcommandList:
+		if err := runList(parsed.openapiFile); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+	case subcommandSchemas:
+		if err := runSchemas(parsed.openapiFile, parsed.schemaName); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+	default:
+		if err := run(parsed.endpointPath, parsed.openapiFile, parsed.method); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+	}
+}
+
+// parsedArgs is the resolved invocation: which subcommand to run plus the
+// arguments needed by that subcommand.
+type parsedArgs struct {
+	subcommand   string // "" (per-endpoint), subcommandList, subcommandSchemas
+	method       string
+	endpointPath string
+	openapiFile  string
+	schemaName   string
+}
+
+// parseArgs validates positional args, applies the -api / -method flags, and
+// resolves the spec file (auto-discovering it when -api is set and no path is
+// given).
+func parseArgs(args []string, apiName, methodFlagValue string) (parsedArgs, error) {
+	nArgs := len(args)
+	out := parsedArgs{}
+
+	if nArgs >= 1 && args[0] == subcommandList {
+		out.subcommand = subcommandList
+		switch {
+		case apiName != "" && nArgs == 1:
+			file, err := resolveAPISpec(apiName)
+			if err != nil {
+				return out, err
+			}
+			out.openapiFile = file
+		case nArgs == 2:
+			out.openapiFile = args[1]
+		default:
+			return out, fmt.Errorf("invalid arguments for list subcommand")
+		}
+		return out, nil
 	}
 
-	if err := run(endpointPath, openapiFile, method); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+	if nArgs >= 1 && args[0] == subcommandSchemas {
+		out.subcommand = subcommandSchemas
+		rest := args[1:]
+		if apiName != "" {
+			switch len(rest) {
+			case 0:
+				// list all schemas in discovered spec
+			case 1:
+				if looksLikeFile(rest[0]) {
+					out.openapiFile = rest[0]
+				} else {
+					out.schemaName = rest[0]
+				}
+			case 2:
+				out.schemaName = rest[0]
+				out.openapiFile = rest[1]
+			default:
+				return out, fmt.Errorf("invalid arguments for schemas subcommand")
+			}
+			if out.openapiFile == "" {
+				file, err := resolveAPISpec(apiName)
+				if err != nil {
+					return out, err
+				}
+				out.openapiFile = file
+			}
+		} else {
+			switch len(rest) {
+			case 1:
+				out.openapiFile = rest[0]
+			case 2:
+				out.schemaName = rest[0]
+				out.openapiFile = rest[1]
+			default:
+				return out, fmt.Errorf("invalid arguments for schemas subcommand")
+			}
+		}
+		return out, nil
 	}
+
+	if apiName != "" {
+		switch {
+		case nArgs == 1:
+			out.endpointPath = args[0]
+		case nArgs == 2 && isHTTPMethod(args[0]):
+			out.method = args[0]
+			out.endpointPath = args[1]
+		case nArgs == 2:
+			out.endpointPath = args[0]
+			out.openapiFile = args[1]
+		case nArgs == 3 && isHTTPMethod(args[0]):
+			out.method = args[0]
+			out.endpointPath = args[1]
+			out.openapiFile = args[2]
+		default:
+			return out, fmt.Errorf("invalid arguments")
+		}
+		if out.openapiFile == "" {
+			file, err := resolveAPISpec(apiName)
+			if err != nil {
+				return out, err
+			}
+			out.openapiFile = file
+		}
+	} else {
+		switch {
+		case nArgs == 3 && isHTTPMethod(args[0]):
+			out.method = args[0]
+			out.endpointPath = args[1]
+			out.openapiFile = args[2]
+		case nArgs == 2:
+			out.endpointPath = args[0]
+			out.openapiFile = args[1]
+		default:
+			return out, fmt.Errorf("invalid arguments")
+		}
+	}
+
+	if methodFlagValue != "" {
+		out.method = methodFlagValue
+	}
+	return out, nil
+}
+
+// looksLikeFile distinguishes `schemas <Name>` from `schemas <file>` when -api
+// is set. Schemas are PascalCase identifiers; file paths end in .yaml/.yml/.json.
+func looksLikeFile(s string) bool {
+	lower := strings.ToLower(s)
+	return strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml") || strings.HasSuffix(lower, ".json")
+}
+
+// resolveAPISpec wraps discover.FindAPISpec with cwd lookup. The modular flag
+// is intentionally discarded here; later stages will surface it for source
+// annotations.
+func resolveAPISpec(apiName string) (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("getwd: %w", err)
+	}
+	path, _, err := discover.FindAPISpec(apiName, cwd)
+	return path, err
 }
 
 // isHTTPMethod checks if a string is a valid HTTP method
@@ -115,7 +246,7 @@ func runList(openapiFile string) error {
 		return err
 	}
 
-	gen := generator.New(doc)
+	gen := generator.NewWithSourceMap(doc, buildSourceMap(openapiFile))
 	endpoints := gen.ListEndpoints()
 
 	if len(endpoints) == 0 {
@@ -124,6 +255,47 @@ func runList(openapiFile string) error {
 
 	fmt.Print(generator.FormatEndpointList(endpoints))
 	return nil
+}
+
+func runSchemas(openapiFile, schemaName string) error {
+	if err := validateInputFile(openapiFile); err != nil {
+		return err
+	}
+	doc, err := loadOpenAPISpec(openapiFile)
+	if err != nil {
+		return err
+	}
+	gen := generator.NewWithSourceMap(doc, buildSourceMap(openapiFile))
+
+	if schemaName != "" {
+		md, err := gen.FormatSchemaByName(schemaName)
+		if err != nil {
+			return err
+		}
+		fmt.Print(md)
+		return nil
+	}
+
+	items := gen.ListSchemas()
+	if len(items) == 0 {
+		return fmt.Errorf("no schemas found in %s", openapiFile)
+	}
+	fmt.Print(generator.FormatSchemaList(items))
+	return nil
+}
+
+// buildSourceMap attempts to build a source map for the given spec. It returns
+// nil for bundled specs, missing files, or parse errors — annotations are best
+// effort and never block the main flow.
+func buildSourceMap(specPath string) *sourcemap.SourceMap {
+	sm, err := sourcemap.Build(specPath)
+	if err != nil {
+		return nil
+	}
+	if len(sm.PathFiles) == 0 && len(sm.SchemaFiles) == 0 {
+		return nil
+	}
+	return sm
 }
 
 func run(endpointPath, openapiFile, method string) error {
@@ -158,7 +330,7 @@ func run(endpointPath, openapiFile, method string) error {
 	}
 
 	// Generate markdown documentation
-	gen := generator.New(doc)
+	gen := generator.NewWithSourceMap(doc, buildSourceMap(openapiFile))
 	markdown := gen.GenerateMarkdown(endpointPath, pathItem, method)
 	fmt.Print(markdown)
 

@@ -33,12 +33,36 @@ docfinder -method DELETE /books/{book_id} openapi.yaml
 # Generate docs to files
 docfinder GET /books/{book_id} api.yaml > docs/get-book.md
 docfinder POST /books api.yaml > docs/create-book.md
-
-# Batch processing
-for method in GET POST PUT DELETE; do
-  docfinder $method /books/{book_id} api.yaml > docs/${method,,}-book.md
-done
 ```
+
+### Auto-discovery (Uvio workspace)
+
+When working inside the Uvio workspace, pass `-api <name>` to skip the file
+argument. The tool walks ancestors of the current directory looking for
+`openapi/<api>/v1/` (or `restgate/openapi/<api>/v1/` as a sibling), preferring
+the modular `src/root.yaml` layout over the bundled `openapi.yaml`.
+
+```bash
+docfinder -api app GET /events/{id}                # auto-discover restgate spec
+docfinder -api notify list                          # list all notify endpoints
+docfinder -api management POST /companies/register
+```
+
+### Schemas
+
+```bash
+docfinder schemas openapi.yaml                       # list all schemas (flat)
+docfinder schemas RegisterUserRequest openapi.yaml   # render one schema
+docfinder -api app schemas                           # list all schemas grouped by source file
+docfinder -api app schemas RegisterUserRequest       # render one schema + source path
+```
+
+### Source-file annotations
+
+When the input is a modular `src/root.yaml`, output includes a `**Source:**`
+line pointing to the file that defines each path or schema. This makes it
+easy to jump from "what does this endpoint do" to "what file do I edit".
+Bundled `openapi.yaml` files yield no source annotations.
 
 ## Command-Line Help
 
@@ -46,18 +70,15 @@ done
 Usage:
   docfinder [METHOD] <endpoint-path> <openapi-file>
   docfinder -method METHOD <endpoint-path> <openapi-file>
-
-Examples:
-  docfinder /books/{book_id} openapi.yaml                    # All methods
-  docfinder GET /books/{book_id} openapi.yaml                # GET only
-  docfinder -method DELETE /books/{book_id} openapi.yaml     # Flag syntax
-
-Arguments:
-  METHOD          Optional HTTP method (GET, POST, PUT, DELETE, PATCH, etc.)
-  endpoint-path   API endpoint path to extract documentation for
-  openapi-file    Path to OpenAPI YAML specification file
+  docfinder -api <name> [METHOD] <endpoint-path>
+  docfinder list <openapi-file>
+  docfinder -api <name> list
+  docfinder schemas <openapi-file>
+  docfinder schemas <SchemaName> <openapi-file>
+  docfinder -api <name> schemas [SchemaName]
 
 Flags:
+  -api string     Resolve the spec by API name (app|notify|management). The file argument becomes optional.
   -method string  HTTP method to filter. If not specified, shows all methods.
 ```
 
